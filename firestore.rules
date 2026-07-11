@@ -1,0 +1,78 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // --- Primitives ---
+    function isSignedIn() { return request.auth != null; }
+    function isEmailVerified() { return request.auth.token.email_verified == true; }
+    function isValidId(id) { return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isAdmin() { return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)); }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+
+    // --- Validation Helpers ---
+    function isValidUser(data) {
+      return data.username is string && data.username.size() <= 64
+        && data.avatar_url is string && data.avatar_url.size() <= 512
+        && (data.coins_balance is number && data.coins_balance >= 0)
+        && (data.vip_level is number && data.vip_level >= 0)
+        && data.clan_id is string && data.clan_id.size() <= 128;
+    }
+
+    // --- Collections ---
+
+    // 1. Users
+    match /users/{userId} {
+      allow read: if isSignedIn() && isOwner(userId);
+      allow create: if isSignedIn() && isOwner(userId) && isEmailVerified() && isValidId(userId) && isValidUser(incoming());
+      allow update: if isSignedIn() && isOwner(userId) && isValidUser(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'avatar_url', 'coins_balance', 'vip_level', 'clan_id']);
+    }
+
+    // 2. Voice Rooms
+    match /voice_rooms/{roomId} {
+      allow list: if isSignedIn();
+      allow get: if isSignedIn();
+      allow create: if isSignedIn() && isEmailVerified() && isValidId(roomId) && incoming().owner_id == request.auth.uid;
+      allow update: if isSignedIn() && (request.auth.uid == existing().owner_id || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['room_name', 'is_private', 'room_password']);
+      
+      // Mic Seats (Sub-collection)
+      match /mic_seats/{seatId} {
+        allow read: if isSignedIn();
+        allow write: if isSignedIn() && (request.auth.uid == get(/databases/$(database)/documents/voice_rooms/$(roomId)).data.owner_id);
+      }
+    }
+
+    // 3. Gifts
+    match /gifts/{giftId} {
+      allow list: if isSignedIn();
+      allow get: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // 4. Gift Logs
+    match /gift_logs/{logId} {
+      allow list: if isSignedIn() && (resource.data.sender_id == request.auth.uid || resource.data.receiver_id == request.auth.uid);
+      allow get: if isSignedIn() && (resource.data.sender_id == request.auth.uid || resource.data.receiver_id == request.auth.uid);
+      allow create: if isSignedIn() && incoming().sender_id == request.auth.uid && incoming().timestamp == request.time;
+    }
+
+    // 5. Clans
+    match /clans/{clanId} {
+      allow list: if isSignedIn();
+      allow get: if isSignedIn();
+      allow create: if isSignedIn() && incoming().owner_id == request.auth.uid;
+      allow update: if isSignedIn() && existing().owner_id == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['clan_name', 'clan_logo']);
+    }
+
+    // 6. Badges
+    match /badges/{badgeId} {
+      allow list: if isSignedIn();
+      allow get: if isSignedIn();
+      allow write: if isAdmin();
+    }
+  }
+}
